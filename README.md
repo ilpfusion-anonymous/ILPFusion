@@ -1,6 +1,8 @@
 # ILPFusion
 
-ILPFusion (*Resolving Operator Fusion Conflicts in ML Compilers via Integer Linear Programming*) jointly selects among conflicting operator fusion strategies in ML compilers.
+This repository contains the anonymous open-source implementation for the paper *"ILPFusion: Resolving Operator Fusion Conflicts in ML Compilers via Integer Linear Programming"* (under review).
+
+ILPFusion jointly selects among conflicting operator fusion strategies in ML compilers.
 
 ## Core Principle
 
