@@ -1,0 +1,2 @@
+# Optional solver dependency; the CPU interface demo uses only Python stdlib.
+pyscipopt>=5,<7

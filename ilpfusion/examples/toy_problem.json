@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "operators": ["matmul", "bias", "relu"],
+  "candidates": [
+    {"id": "original_mm", "kind": "original", "covers": ["matmul"], "cost_us": 8, "ir": "graphdef", "backend": "mock", "artifact": "mock:matmul"},
+    {"id": "original_bias", "kind": "original", "covers": ["bias"], "cost_us": 3, "ir": "graphdef", "backend": "mock", "artifact": "mock:bias"},
+    {"id": "original_relu", "kind": "original", "covers": ["relu"], "cost_us": 3, "ir": "graphdef", "backend": "mock", "artifact": "mock:relu"},
+    {"id": "mlp", "kind": "pattern", "covers": ["matmul", "bias"], "cost_us": 9, "ir": "graphdef", "backend": "mock", "artifact": "mock:mlp"},
+    {"id": "epilogue", "kind": "instruction", "covers": ["bias", "relu"], "cost_us": 2, "ir": "hlo", "backend": "mock", "artifact": "mock:epilogue"}
+  ]
+}
