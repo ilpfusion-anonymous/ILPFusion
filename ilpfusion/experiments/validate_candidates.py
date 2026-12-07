@@ -98,7 +98,8 @@ def validate_pool(pool_path, output_dir, candidate_ids=None):
             np.savez(directory / "reference.npz", **{name: values[name] for name in record["live_out"]})
             definition = graph_pb2.GraphDef.FromString(artifact_path.read_bytes())
             execution_node = record["execution_nodes"][0]
-            execution_op = next(node.op for node in definition.node if node.name == execution_node)
+            execution = next(node for node in definition.node if node.name == execution_node)
+            execution_op = execution.op
             manifest = {"artifact_schema_version": 1, "coverage_mode": "partition", "runtime": RUNTIME,
                         "graph": {"path": "candidate.pb", "sha256": sha256(directory / "candidate.pb")},
                         "feeds": {"path": "feeds.npz", "sha256": sha256(directory / "feeds.npz")},
@@ -107,7 +108,7 @@ def validate_pool(pool_path, output_dir, candidate_ids=None):
                         "outputs": record["artifact_outputs"], "operators": record["covers"],
                         "units": [{"id": record["id"], "kind": record["kind"], "covers": record["covers"],
                                    "execution_node": execution_node, "op": execution_op,
-                                   "live_in": [record["artifact_inputs"][name] for name in record["live_in"]],
+                                   "live_in": list(execution.input),
                                    "live_out": [record["artifact_outputs"][name] for name in record["live_out"]]}]}
             write_manifest(directory / "manifest.json", manifest)
             env = dict(os.environ)

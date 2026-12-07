@@ -5,6 +5,7 @@ from itertools import zip_longest
 
 from ilpfusion.graph.analysis import ELEMENTWISE, digest_json
 from ilpfusion.graph.tensors import tensor_name
+from ilpfusion.graph.semantics import VIEW_OPS
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,8 @@ def _candidate(analysis, kind, covers, pattern=""):
         raise ValueError("candidate has no observable output")
     backend = {"original": "tf_native", "pattern": "fused_matmul",
                "instruction": "xla_function"}[kind]
+    if kind == "original" and analysis.nodes[covers[0]].op in VIEW_OPS:
+        backend = "tf_view"
     identity = {"context_sha256": analysis.context_sha256, "kind": kind, "covers": covers,
                 "backend": backend, "pattern": pattern,
                 "live_in": [analysis.tensors[name].to_dict() for name in boundary.live_in],

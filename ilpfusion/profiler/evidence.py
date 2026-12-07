@@ -34,7 +34,13 @@ def read_measurement(directory):
             or worker["config"] != context["profile_context"]["config"]
             or worker["environment"] != context["profile_context"]["environment"]):
         raise ValueError("worker and measurement contexts disagree")
-    parsed = summarize_trace(checked_file(directory, data["trace"]), worker["config"]["iterations"])
+    empty = data.get("allow_empty_gpu", False)
+    if empty:
+        manifest = json.loads(checked_file(directory, data["manifest"]).read_text())
+        if (worker.get("allow_empty_gpu") is not True or len(manifest["units"]) != 1
+                or manifest["units"][0]["op"] != "Reshape" or manifest["units"][0]["kind"] != "original"):
+            raise ValueError("zero GPU cost is allowed only for a verified Reshape view")
+    parsed = summarize_trace(checked_file(directory, data["trace"]), worker["config"]["iterations"], empty)
     for key, value in parsed.items():
         if key == "stddev_us" and type(data.get(key)) in (int, float) and math.isclose(data[key], value, rel_tol=1e-12, abs_tol=1e-12):
             continue  # statistics implementations may round dispersion differently across Python versions.
@@ -70,7 +76,9 @@ def measured_weights(cost_path, pool, validation_path):
                 or measurement["graph"]["sha256"] != pool.records[identifier]["graph"]["sha256"]):
             raise ValueError("candidate GPU measurement context mismatch")
         weight = costs["costs_us"][identifier]
-        if type(weight) not in (int, float) or not math.isfinite(weight) or weight <= 0 or weight != measurement["cost_us"]:
+        if (type(weight) not in (int, float) or not math.isfinite(weight) or weight < 0
+                or (weight == 0 and pool.records[identifier]["backend"] != "tf_view")
+                or weight != measurement["cost_us"]):
             raise ValueError("weight does not match its GPU trace median")
     evidence = {"costs_sha256": sha256(path), "profile_context_sha256": costs["profile_context_sha256"],
                 "metric": METRIC, "cache_policy": costs["profile_context"]["config"]["cache_policy"]}

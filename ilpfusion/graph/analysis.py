@@ -1,7 +1,8 @@
-"""Conservative FP32 inference analysis for the open-source MVP.
+"""Static FP32 inference with integer indices/metadata for recommendation graphs.
 
 Feeds are Placeholder:0 only. Consts are supply nodes, not billed operators.
-Identity/IdentityN are aliases removed before enumeration. Other unsupported
+Identity/IdentityN are aliases removed before enumeration. Axis/shape operands
+are frozen integer Consts; int32/int64 feeds are supported. Other unsupported
 reachable ops, control edges, colocation and distributed placement are rejected.
 TensorFlow is imported lazily; constructing an analysis performs no execution.
 """
@@ -12,10 +13,11 @@ import heapq
 import json
 
 from .tensors import tensor_name
+from .semantics import DATA_DTYPES, STRUCTURAL, validate_structural
 
 
 ELEMENTWISE = frozenset({"BiasAdd", "Add", "AddV2", "Sub", "Mul", "Relu", "Sigmoid", "Tanh"})
-COMPUTE = ELEMENTWISE | {"MatMul"}
+COMPUTE = ELEMENTWISE | {"MatMul"} | STRUCTURAL
 SUPPLY = frozenset({"Placeholder", "Const"})
 ALIASES = frozenset({"Identity", "IdentityN"})
 
@@ -125,8 +127,8 @@ class GraphAnalysis:
                 declared = tf.TensorShape(node.attr["shape"].shape)
                 if not declared.is_compatible_with(spec["shape"]):
                     raise ValueError("feed shape conflicts with Placeholder: " + key)
-                if node.attr["dtype"].type != tf.float32.as_datatype_enum:
-                    raise ValueError("only FP32 feeds are supported: " + key)
+                if tf.dtypes.as_dtype(node.attr["dtype"].type).name != spec["dtype"]:
+                    raise ValueError("feed dtype conflicts with Placeholder: " + key)
                 node.attr["shape"].shape.CopyFrom(tf.TensorShape(spec["shape"]).as_proto())
         required = {n.name + ":0" for n in graph.node if n.op == "Placeholder"}
         if required != self.feed_specs.keys():
@@ -172,6 +174,9 @@ class GraphAnalysis:
         self.normalized_sha256 = graph_digest(normalized)
         # NodeDefs are copies of source. Return a further copy in graph_def().
         self.nodes = {node.name: node for node in normalized.node}
+        for node in normalized.node:
+            if node.op in STRUCTURAL:
+                validate_structural(node, self.nodes)
         self.order = tuple(self.nodes)
         self.position = {name: index for index, name in enumerate(self.order)}
         self.operators = tuple(name for name in self.order if self.nodes[name].op in COMPUTE)
@@ -182,8 +187,10 @@ class GraphAnalysis:
         for operation in tf_graph.get_operations():
             names = []
             for output in operation.outputs:
-                if output.dtype != tf.float32 or not output.shape.is_fully_defined():
-                    raise ValueError("all reachable tensor types/shapes must be static FP32: " + output.name)
+                if output.dtype.name not in DATA_DTYPES or not output.shape.is_fully_defined():
+                    raise ValueError("all tensors must have static float32/int32/int64 types/shapes: " + output.name)
+                if operation.type in COMPUTE and output.dtype != tf.float32:
+                    raise ValueError("computation payload must remain FP32: " + output.name)
                 shape = tuple(output.shape.as_list())
                 if any(dimension <= 0 for dimension in shape):
                     raise ValueError("zero-sized tensors are unsupported: " + output.name)
@@ -214,12 +221,12 @@ class GraphAnalysis:
         result = {}
         for name, spec in feeds.items():
             tensor = tensor_name(name, explicit=True)
-            if tensor.port != 0 or spec.get("dtype") != "float32":
-                raise ValueError("only FP32 Placeholder:0 feeds are supported: " + name)
+            if tensor.port != 0 or spec.get("dtype") not in DATA_DTYPES:
+                raise ValueError("only float32/int32/int64 Placeholder:0 feeds are supported: " + name)
             shape = spec.get("shape")
             if not isinstance(shape, (tuple, list)) or any(type(d) is not int or d <= 0 for d in shape):
                 raise ValueError("feeds require static positive dimensions: " + name)
-            result[name] = {"shape": list(shape), "dtype": "float32"}
+            result[name] = {"shape": list(shape), "dtype": spec["dtype"]}
         return result
 
     def graph_def(self):

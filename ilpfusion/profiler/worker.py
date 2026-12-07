@@ -96,10 +96,14 @@ def run(directory, config, expected_environment):
     while any(node.name == scope or node.name.startswith(scope + "/") for node in definition.node):
         scope += "_"
     with graph.as_default(), tf.device("/GPU:0"), tf.name_scope(scope):
-        upload_inputs = {name: tf.compat.v1.placeholder(tf.float32, spec["shape"])
-                         for name, spec in manifest["inputs"].items()}
-        upload_ops = {name: tf.compat.v1.get_session_handle(tf.identity(tensor))
-                      for name, tensor in upload_inputs.items()}
+        upload_inputs = {}
+        for name, spec in manifest["inputs"].items():
+            with tf.device(manifest.get("input_devices", {}).get(name, "/device:GPU:0")):
+                upload_inputs[name] = tf.compat.v1.placeholder(tf.dtypes.as_dtype(spec["dtype"]), spec["shape"])
+        upload_ops = {}
+        for name, tensor in upload_inputs.items():
+            with tf.device(manifest.get("input_devices", {}).get(name, "/device:GPU:0")):
+                upload_ops[name] = tf.compat.v1.get_session_handle(tf.identity(tensor))
         warm_input = tf.compat.v1.placeholder(tf.float32, [1024, 1024])
         warm_output = tf.matmul(warm_input, warm_input)
         flush_done, initializer = None, None
@@ -112,15 +116,17 @@ def run(directory, config, expected_environment):
     wall_samples = []
     with tf.compat.v1.Session(graph=graph, config=session_config(tf)) as session:
         resident_handles = session.run(upload_ops, feed_dict={upload_inputs[name]: value for name, value in feeds.items()})
-        if any("GPU:0" not in handle.handle.rsplit(";", 1)[-1] for handle in resident_handles.values()):
-            raise RuntimeError("candidate inputs did not remain on GPU:0")
+        for name, handle in resident_handles.items():
+            expected = manifest.get("input_devices", {}).get(name, "/device:GPU:0")
+            if expected.rsplit("/", 1)[-1] not in handle.handle.rsplit(";", 1)[-1]:
+                raise RuntimeError("candidate input memory placement changed: " + name)
         # Directly feeding TensorHandles into ordinary Placeholders can trigger
         # runtime DtoD copies. GetSessionTensor forwards the stored GPU buffer
         # by reference, matching a real graph edge from its producer.
         resident_feeds, input_map = {}, {}
         with graph.as_default(), tf.name_scope(scope + "/readers"):
             for name, handle in resident_handles.items():
-                holder, reader = tf.compat.v1.get_session_tensor(handle.handle, tf.float32)
+                holder, reader = tf.compat.v1.get_session_tensor(handle.handle, tf.dtypes.as_dtype(manifest["inputs"][name]["dtype"]))
                 reader.set_shape(manifest["inputs"][name]["shape"])
                 resident_feeds[holder] = handle.handle
                 input_map[name] = reader
@@ -174,6 +180,7 @@ def run(directory, config, expected_environment):
     write_manifest(directory / "worker.json", {"passed": True, "comparison": comparison,
                    "config": config.to_dict(), "environment": actual_environment,
                    "wall_samples_us": wall_samples, "input_residency": config.input_residency,
+                   "allow_empty_gpu": manifest.get("allow_empty_gpu", False),
                    "gpu_work_timing": "requires_nsight_trace"})
 
 

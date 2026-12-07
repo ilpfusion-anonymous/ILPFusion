@@ -52,9 +52,12 @@ def prepare_samples(pool, identifiers, output_dir):
                         "feeds": {"path": "feeds.npz", "sha256": sha256(directory / "feeds.npz")},
                         "inputs": {name: {"shape": list(value.shape), "dtype": str(value.dtype)} for name, value in arrays.items()},
                         "outputs": record["artifact_outputs"], "operators": record["covers"],
+                        "allow_empty_gpu": record["backend"] == "tf_view",
+                        "input_devices": {target: next(n.device for n in artifact.node if n.name == target.rsplit(":", 1)[0])
+                                          for target in record["artifact_inputs"].values()},
                         "units": [{"id": identifier, "kind": record["kind"], "covers": record["covers"],
                                    "execution_node": execution.name, "op": execution.op,
-                                   "live_in": [record["artifact_inputs"][name] for name in record["live_in"]],
+                                   "live_in": list(execution.input),
                                    "live_out": [record["artifact_outputs"][name] for name in record["live_out"]]}]}
             write_manifest(directory / "manifest.json", manifest)
     return signatures

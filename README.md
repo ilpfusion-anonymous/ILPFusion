@@ -9,8 +9,9 @@ plans, and generic static GraphDef analysis with M/N/K candidate enumeration.
 Isolated candidates use existing `_FusedMatMul` and explicit XLA functions and
 have fresh-process GPU validation. Schema v2 partition planning now includes
 cycle cuts and solver-driven full-graph materialization with mock or real Nsight
-GPU costs. Device profiling, evidence validation and cost caching are implemented;
-comparative end-to-end performance evaluation remains to be implemented. See the
+GPU costs. A fixed-batch small DLRM now runs through both a TF Grappler+auto-JIT
+base compiler and ILPFusion, with paired whole-model performance measurements.
+Broader model evaluation and same-backend selector ablations remain future work. See the
 [revised implementation plan (中文)](ilpfusion/IMPLEMENTATION_PLAN.zh-CN.md).
 
 ## Core Principle
@@ -136,11 +137,14 @@ with this source checkout.
 Placeholder shapes from representative NPZ feeds. Analysis and enumeration copy
 the source protobuf. `Identity` and `IdentityN` become port-aware tensor aliases,
 including fetch mappings, and have no billed execution unit. Placeholder and
-Const are supply nodes. Other reachable computation must be one of MatMul,
-BiasAdd, Add, AddV2, Sub, Mul, Relu, Sigmoid or Tanh; unsupported ops (including
-Reshape), control edges, non-FP32/unknown/zero shapes, colocation, preexisting XLA
-annotations and explicit placement other than local GPU:0 are rejected. Missing
-placement is specialized to GPU:0. Feeds must exactly match reachable
+Const are supply nodes. Supported computation includes MatMul, BiasAdd, Add,
+AddV2, Sub, Mul, Relu, Sigmoid, Tanh, GatherV2, Pack, Reshape, ConcatV2 and
+BatchMatMulV2. Computation payloads/outputs remain FP32; int32/int64 inputs and
+Consts support category IDs and shape/index metadata. Gather/concat axes and
+reshape shapes must be frozen integer Consts, and Gather batch_dims must be 0.
+Control edges, unknown/zero dimensions, unsupported dtypes/ops, colocation,
+preexisting XLA annotations and explicit nonlocal/GPU:1 placement are rejected.
+Missing placement is specialized to GPU:0. Feeds must exactly match reachable
 Placeholder:0 tensors; arbitrary intermediate feeds are not supported.
 
 M candidates preserve original node attributes. N candidates match
@@ -224,7 +228,8 @@ or fallback is never labeled optimal.
 `build_partition.py` binds a digest-checked pool, its matching backend validation
 report, and an explicit mock cost file to a v2 problem. Failed fused candidates
 are filtered; every original candidate must have passed. Costs must be finite
-and positive. `cost_source="mock"` exercises selection without pretending to be
+and positive except verified original Reshape views, whose measured GPU cost
+may be zero. `cost_source="mock"` exercises selection without pretending to be
 GPU measurements and supplies exactly the validated IDs. The real
 `cost_source="nsys_gpu"` path below requires device trace evidence for each
 weighted candidate. The original unweighted pool stays unchanged.
@@ -335,9 +340,13 @@ samples. Multiple kernels and streams are supported. Each sample separately
 records GPU execution span, NVTX wall range, kernel count and kernel names;
 dispersion includes standard deviation and median absolute deviation. Kernel
 sum, GPU span and wall latency are distinct. H2D/DtoH transfers and host
-scheduling are not GPU kernel weights. Missing kernels, incomplete/overlapping
-ranges, boundary-crossing kernels or CPU fallback make a measurement unusable;
-wall time is never substituted.
+scheduling are not GPU kernel weights. Incomplete/overlapping ranges,
+boundary-crossing kernels or CPU fallback make a measurement unusable. Missing
+kernels are rejected except for explicitly declared original Reshape views:
+their synchronized NVTX samples and numeric/placement checks justify a zero
+GPU-kernel cost. V1 mixed-cover still requires strictly positive costs. Wall
+time is never substituted and views are never assigned an arbitrary positive
+cost. Their CPU scheduling overhead remains visible in whole-model latency.
 
 Two cache policies are available:
 
@@ -400,7 +409,8 @@ docker exec -w /tmp/ilpfusion-profiling tf212-build python3 \
 The pipeline writes real costs, a weighted v2 `problem.json`, SCIP
 `solution.json`, a complete `bundle/`, and `pipeline.json`. To reuse an existing
 real report, pass `--costs /path/to/profile/costs.json`. Failed fused candidates
-are excluded; every original M needs a valid positive device measurement, so a
+are excluded; every original M needs a valid device measurement (including an
+explicit zero-work trace for views), so a
 safe all-M fallback remains possible. Profiling records per-candidate failures
 and `usable_for_partition`. The CLI fails when required M costs are missing;
 an explicitly requested single-candidate failure also fails its CLI command.
@@ -427,6 +437,104 @@ kernel-sum weights. It is not a proof of minimum complete-graph wall latency:
 dispatch, transfers, inter-unit cache behavior and profiling overhead still
 require end-to-end evaluation. The runtime's wall diagnostics do not establish
 a speedup. Preserve traces and inspect dispersion when comparing experiments.
+
+## DLRM milestone 5: complete recommendation inference and compiler comparison
+
+`examples/export_dlrm.py` exports an untrained synthetic DLRM with a fixed batch
+(default 128), 13 dense features, four categorical features with one integer ID
+per example, tables of 128/192/256/320 rows and embedding dimension 16. Its
+bottom MLP is 13→32→16. It stacks the dense/embedding vectors, computes all
+pairwise dot products via BatchMatMulV2, selects the ten strict lower-triangle
+interactions, concatenates them with the bottom MLP output, and runs a
+26→32→1 top MLP with sigmoid. Tables/weights are frozen Consts. Export includes
+an independent NumPy forward reference; it makes no trained-model accuracy or
+production/Criteo throughput claim.
+
+`graph/semantics.py` specifies the native-op contract. Gather indices may be
+int32/int64; Gather/Concat axes and Reshape shapes are static integer metadata.
+Isolated native artifacts retain positional input references, including a
+BatchMatMul using the same tensor twice. Data/index arguments stay on GPU;
+HostMemory axis/shape arguments use CPU placeholders/session tensors.
+`profiler/shape_tracer.py` records these placements. Reshape has backend
+`tf_view`; a zero-kernel Nsight trace is admitted only with matching explicit
+view semantics, placement and numeric validation. Every compute node still
+has a unique selected owner and a materialized execution unit.
+
+`benchmark/runtime.py` now has explicit modes:
+
+- `base_compiler`: the installed TF 2.12 Grappler/remapping pipeline plus
+  auto-JIT level 2, minimum cluster size 2, optimizer L1. Actual partition
+  graphs and HLO dumps show which clustering occurred.
+- `ilpfusion`: disable automatic rewrites/outer JIT to preserve the chosen
+  partition; selected K functions still compile explicitly. `unfused` uses the
+  strict runtime with the original graph.
+
+Both modes disable TF32, use the same GPU and inputs, and prohibit soft CPU
+fallback. Host-memory integer metadata is part of the supported ABI. These
+are separate processes because TF/XLA startup flags are process-wide.
+
+`benchmark/model_worker.py` loads a complete model or optimized manifest and
+binds resident GPU input buffers. Compilation, uploads and warmup are excluded;
+wall samples include Session.run dispatch, output DtoH and device synchronization.
+`benchmark/compare.py` alternates base→ILP and ILP→base across four rounds, each
+with 30 warmups and 300 unprofiled wall samples. It separately runs Nsight with
+30 samples per mode to record kernel sum, span and kernel counts. Every run
+compares against the NumPy reference. Raw samples, configuration, partitions,
+HLO, reports and environment information are retained.
+
+Run the entire experiment from a fresh/empty output directory:
+
+```bash
+docker exec tf212-build mkdir -p /tmp/ilpfusion-dlrm
+docker cp ilpfusion tf212-build:/tmp/ilpfusion-dlrm/
+docker exec -w /tmp/ilpfusion-dlrm tf212-build python3 \
+  -m ilpfusion.experiments.run_dlrm \
+  --solver-python /opt/scip-env/bin/python --batch 128 \
+  --profile-iterations 30 --rounds 4 --benchmark-iterations 300 \
+  --trace-iterations 30 --output-dir /tmp/dlrm-experiment
+```
+
+`run_dlrm.py` performs export, candidate generation, all-candidate numeric/GPU
+validation, real profiling, SCIP solving, graph materialization and paired
+benchmarking. `--prepared DIR` can reuse a checked `model/`, `pool/` and
+`validation/` from an earlier preparation; model/feed digests must match. The
+default example has 21 M, 7 N and 4 K. K enumeration currently remains limited
+to elementwise subgraphs; Gather/Pack/interaction ops have native M coverage.
+
+Outputs include `model/`, `pool/`, `validation/`, `plan/profile/costs.json`,
+`plan/problem.json`, `plan/solution.json`, the complete `plan/bundle/`, and
+`comparison/` with per-round outputs, raw wall samples and independent device
+traces. `experiment.json` is the top-level report. Pipeline failures leave an
+incomplete/false report rather than a success marker.
+
+Observed on 2026-12-07 in the existing TF 2.12 GPU container, batch 128, synthetic
+seed 2026 (four alternating rounds; medians of round medians):
+
+| Metric | Base compiler | ILPFusion |
+| --- | ---: | ---: |
+| Unprofiled complete inference wall latency | 2.160 ms | 3.154 ms |
+| Throughput | 59,256 examples/s | 40,589 examples/s |
+| Nsight GPU kernel sum | 31.518 µs | 47.137 µs |
+| Nsight GPU span | 254.051 µs | 1,751.753 µs |
+| GPU kernels per inference | 11 | 21 |
+| Max absolute error vs NumPy | 1.19e-7 | 1.19e-7 |
+
+This run is a **slowdown**: base/ILP wall speedup 0.685×, ILP latency +46.0%.
+All four paired round ratios were below one (0.616, 0.940, 0.708, 0.629).
+Base formed one XLA cluster; ILP selected 13 original units plus four
+elementwise K functions, with no N. The isolated-cost sum predicted the ILP
+whole-graph GPU kernel sum within 0.14%, but that does not predict wall latency
+or match the base compiler's larger fusion space. The increased kernel count
+and long GPU span are consistent with fragmented execution/dispatch overhead.
+This comparison includes different compilation boundaries and backends, so it
+does not isolate the value of ILP selection. Same-backend pattern-first
+ablation, wider K candidates and end-to-end cost calibration remain future work.
+
+These are measurements of this small example and machine, not a universal DLRM
+performance claim. Re-run the command to reproduce distributions on another
+machine. `tests/test_dlrm.py` covers architecture, integer/static metadata,
+duplicate operands, explicit runtime differences and zero-cost view admission;
+the CLI experiment is the complete GPU performance acceptance path.
 
 ## License
 

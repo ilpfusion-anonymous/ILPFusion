@@ -37,8 +37,8 @@ def export_pool(graph_path, feeds_path, fetches, output_dir, config=None):
         specs = {}
         for name in archive.files:
             array = archive[name]
-            if array.dtype != np.float32 or not np.isfinite(array).all():
-                raise ValueError("feeds must contain finite FP32 arrays: " + name)
+            if str(array.dtype) not in {"float32", "int32", "int64"} or not np.isfinite(array).all():
+                raise ValueError("feeds must contain finite float32/int32/int64 arrays: " + name)
             specs[name] = {"shape": list(array.shape), "dtype": str(array.dtype)}
     analysis = GraphAnalysis(source, specs, fetches)
     candidates = generate_candidates(analysis, config)

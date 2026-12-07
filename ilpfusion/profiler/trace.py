@@ -10,13 +10,13 @@ import statistics
 METRIC = "median_gpu_kernel_sum_us"
 
 
-def summarize_trace(path, iterations):
+def summarize_trace(path, iterations, allow_empty_gpu=False):
     if type(iterations) is not int or iterations < 3:
         raise ValueError("at least three device samples are required")
     with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as connection:
         connection.row_factory = sqlite3.Row
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if not {"NVTX_EVENTS", "CUPTI_ACTIVITY_KIND_KERNEL"} <= tables:
+        if "NVTX_EVENTS" not in tables or ("CUPTI_ACTIVITY_KIND_KERNEL" not in tables and not allow_empty_gpu):
             raise ValueError("no usable NVTX/CUDA GPU kernel trace; wall-time fallback is forbidden")
         strings = dict(connection.execute("SELECT id,value FROM StringIds")) if "StringIds" in tables else {}
         ranges = {}
@@ -36,7 +36,7 @@ def summarize_trace(path, iterations):
         ordered = [ranges[i] for i in range(iterations)]
         if any(a["end"] > b["start"] for a, b in zip(ordered, ordered[1:])):
             raise ValueError("overlapping sample ranges")
-        kernels = [dict(row) for row in connection.execute("SELECT * FROM CUPTI_ACTIVITY_KIND_KERNEL ORDER BY start")]
+        kernels = [dict(row) for row in connection.execute("SELECT * FROM CUPTI_ACTIVITY_KIND_KERNEL ORDER BY start")] if "CUPTI_ACTIVITY_KIND_KERNEL" in tables else []
     samples, assigned = [], 0
     devices = set()
     for index, event in enumerate(ordered):
@@ -56,19 +56,19 @@ def summarize_trace(path, iterations):
                 selected.append({"name": strings.get(kernel.get("demangledName"), "unknown"),
                                  "start_ns": kernel["start"], "end_ns": kernel["end"],
                                  "stream_id": kernel["streamId"], "device_id": kernel["deviceId"]})
-        if not selected:
+        if not selected and not allow_empty_gpu:
             raise ValueError("sample has no GPU kernels; no fabricated cost is allowed")
         total = sum(kernel["end_ns"] - kernel["start_ns"] for kernel in selected) / 1000.0
-        span = (max(kernel["end_ns"] for kernel in selected) - min(kernel["start_ns"] for kernel in selected)) / 1000.0
+        span = (max(kernel["end_ns"] for kernel in selected) - min(kernel["start_ns"] for kernel in selected)) / 1000.0 if selected else 0.0
         samples.append({"index": index, "gpu_kernel_sum_us": total, "gpu_span_us": span,
                         "wall_range_us": (event["end"] - event["start"]) / 1000.0,
                         "kernel_count": len(selected), "kernels": selected})
         assigned += len(selected)
-    if len(devices) != 1:
+    if len(devices) != 1 and not (allow_empty_gpu and not devices):
         raise ValueError("profiling requires exactly one GPU")
     values = [sample["gpu_kernel_sum_us"] for sample in samples]
     median = statistics.median(values)
-    if not math.isfinite(median) or median <= 0:
+    if not math.isfinite(median) or median < 0 or (median == 0 and not allow_empty_gpu):
         raise ValueError("invalid GPU median")
     return {"metric": METRIC, "cost_us": median, "samples": samples, "sample_count": len(samples),
             "min_us": min(values), "max_us": max(values), "stddev_us": statistics.pstdev(values),

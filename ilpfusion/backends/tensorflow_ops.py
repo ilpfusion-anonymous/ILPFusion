@@ -22,9 +22,10 @@ def float_op(name, op, inputs):
     return result
 
 
-def placeholder(name, shape):
+def placeholder(name, shape, dtype=tf.float32, device="/device:GPU:0"):
     result = node(name, "Placeholder")
-    result.attr["dtype"].type = tf.float32.as_datatype_enum
+    result.device = device
+    result.attr["dtype"].type = tf.dtypes.as_dtype(dtype).as_datatype_enum
     result.attr["shape"].shape.CopyFrom(tf.TensorShape(shape).as_proto())
     return result
 

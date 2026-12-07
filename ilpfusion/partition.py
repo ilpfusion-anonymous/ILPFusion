@@ -5,7 +5,7 @@ Each cyclic incumbent adds a no-good cut over its actual quotient cycle.
 """
 
 import argparse
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import itertools
 import json
 import math
@@ -84,12 +84,14 @@ class PartitionProblem:
         if self.schema_version != 2 or self.coverage_mode != "partition":
             raise ValueError("expected schema v2 with partition coverage")
         if any(type(candidate.cost_us) not in (int, float) or not math.isfinite(candidate.cost_us)
-               or candidate.cost_us <= 0 for candidate in self.candidates):
-            raise ValueError("costs must be finite positive numbers, not booleans")
+               or candidate.cost_us < 0 or (candidate.cost_us == 0 and not
+                   (candidate.kind == "original" and candidate.backend == "tf_view")) for candidate in self.candidates):
+            raise ValueError("costs must be finite positive numbers, except verified original views")
         if not math.isfinite(sum(candidate.cost_us for candidate in self.candidates)):
             raise ValueError("total candidate costs overflow")
         # Reuse the common candidate/unique-original checks, not v1 coverage.
-        Problem(self.operators, self.candidates).validate()
+        Problem(self.operators, tuple(replace(c, cost_us=1.0) if c.cost_us == 0 else c
+                                      for c in self.candidates)).validate()
         if self.cost_source == "mock":
             if self.profile_evidence is not None:
                 raise ValueError("mock costs cannot claim GPU evidence")

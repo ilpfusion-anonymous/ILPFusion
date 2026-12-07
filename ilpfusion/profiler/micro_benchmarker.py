@@ -83,7 +83,9 @@ def profile_pool(pool_path, validation_path, output_dir, config=None, cache_path
                                     str(directory / "trace.nsys-rep")], check=True, stdout=log, stderr=subprocess.STDOUT)
                 measurement = {"measurement_schema_version": 1, "id": identifier, "passed": True,
                                "cache_key": key, "cache_context": key_context,
-                               **summarize_trace(directory / "trace.sqlite", config.iterations)}
+                               "allow_empty_gpu": pool.records[identifier]["backend"] == "tf_view",
+                               **summarize_trace(directory / "trace.sqlite", config.iterations,
+                                                 pool.records[identifier]["backend"] == "tf_view")}
                 for field, filename in (("trace", "trace.sqlite"), ("raw_trace", "trace.nsys-rep"),
                                          ("worker", "worker.json"), ("manifest", "manifest.json"),
                                          ("graph", "candidate.pb"), ("feeds", "feeds.npz"), ("reference", "reference.npz")):

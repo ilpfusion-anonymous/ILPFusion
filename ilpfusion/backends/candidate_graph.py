@@ -7,6 +7,7 @@ and final materialization. No full-graph replacement is performed here.
 
 from dataclasses import dataclass
 import hashlib
+from ilpfusion.graph.semantics import host_input_indices
 
 @dataclass
 class CandidateGraph:
@@ -28,12 +29,17 @@ def build_candidate_graph(analysis, candidate):
     graph.versions.CopyFrom(analysis.graph_def().versions)
     input_map = {}
     reserved = set(analysis.nodes)
+    host_values = set()
+    if candidate.kind == "original":
+        original = analysis.nodes[candidate.covers[0]]
+        host_values = {original.input[index] for index in host_input_indices(original)}
     for index, name in enumerate(candidate.live_in):
         generated = "ilpfusion_arg_%d" % index
         while generated in reserved:
             generated += "_"
         reserved.add(generated)
-        graph.node.append(placeholder(generated, analysis.tensors[name].shape))
+        graph.node.append(placeholder(generated, analysis.tensors[name].shape, analysis.tensors[name].dtype,
+                                      "/device:CPU:0" if name in host_values else "/device:GPU:0"))
         input_map[name] = generated + ":0"
 
     def body_graph():
@@ -76,7 +82,8 @@ def build_candidate_graph(analysis, candidate):
             return tuple(values)
 
         concrete = compiled.get_concrete_function(
-            *[tf.TensorSpec(analysis.tensors[name].shape, tf.float32) for name in candidate.live_in])
+            *[tf.TensorSpec(analysis.tensors[name].shape, tf.dtypes.as_dtype(analysis.tensors[name].dtype))
+              for name in candidate.live_in])
         if concrete.graph.as_graph_def().library.function:
             raise ValueError("K backend supports primitive-only bodies")
         function = function_pb2.FunctionDef()
