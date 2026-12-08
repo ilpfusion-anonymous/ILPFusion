@@ -71,16 +71,23 @@ def export(directory, batch=128, seed=2026):
         numpy_top = np.concatenate([numpy_bottom, numpy_dots.reshape(batch, -1)[:, lower]], axis=1)
         output, reference = mlp(top_input, numpy_top, [32, 1], "top", final_sigmoid=True)
         tf.identity(output, name="prediction")
+    metadata = {"model": "synthetic_fixed_batch_dlrm", "batch": batch, "seed": seed,
+                "trained": False, "dense_features": 13, "cardinalities": cardinalities,
+                "embedding_dim": dimension, "bottom_mlp": [13, 32, 16], "top_mlp": [26, 32, 1],
+                "interaction": "strict lower-triangle pairwise dot products; exclude self-interactions"}
+    return write_model(directory, graph, feed_values, reference, metadata)
+
+
+def write_model(directory, graph, feed_values, reference, metadata):
+    import numpy as np
+
     definition = graph.as_graph_def(add_shapes=True)
     for node in definition.node:
         node.device = "/device:GPU:0"
     (directory / "model.pb").write_bytes(definition.SerializeToString(deterministic=True))
     np.savez(directory / "feeds.npz", **feed_values)
     np.savez(directory / "numpy_reference.npz", **{"prediction:0": reference.astype(np.float32)})
-    specification = {"model": "synthetic_fixed_batch_dlrm", "batch": batch, "seed": seed,
-                     "trained": False, "dense_features": 13, "cardinalities": cardinalities,
-                     "embedding_dim": dimension, "bottom_mlp": [13, 32, 16], "top_mlp": [26, 32, 1],
-                     "interaction": "strict lower-triangle pairwise dot products; exclude self-interactions",
+    specification = {**metadata,
                      "graph": "model.pb", "feeds": "feeds.npz", "fetches": ["prediction:0"],
                      "feed_specs": {name: {"shape": list(value.shape), "dtype": str(value.dtype)}
                                     for name, value in feed_values.items()},

@@ -16,7 +16,7 @@ from ilpfusion.benchmark.runtime import configure_tensorflow
 
 
 def run(directory, solver_python, batch=128, prepared=None, profile_iterations=30, rounds=4,
-        benchmark_iterations=300, trace_iterations=30):
+        benchmark_iterations=300, trace_iterations=30, *, model_exporter=export):
     """准备并优化 DLRM，然后对比 base compiler 和 ILPFusion 的推理性能。
 
     参数
@@ -34,6 +34,8 @@ def run(directory, solver_python, batch=128, prepared=None, profile_iterations=3
             默认为 300，至少为 3。该阶段在无 profiler 的情况下采集端到端延迟。
         trace_iterations: 额外为每条路径采集 Nsight Systems trace 时的整模型
             推理次数，默认为 30，至少为 3。用于统计 GPU kernel 耗时和数量。
+        model_exporter: 接收模型输出目录和 batch 的导出函数。默认为原有小型 DLRM。
+            仅在未指定 prepared 时调用。
     """
     # Configure growth before candidate tf.function tracing initializes CUDA.
     configure_tensorflow()
@@ -49,7 +51,7 @@ def run(directory, solver_python, batch=128, prepared=None, profile_iterations=3
         if specification["batch"] != batch:
             raise ValueError("prepared model batch differs from requested batch")
     else:
-        specification = export(root / "model", batch)
+        specification = model_exporter(root / "model", batch)
         export_pool(root / "model/model.pb", root / "model/feeds.npz", specification["fetches"], root / "pool")
         validate_pool(root / "pool/pool.json", root / "validation")
     pool = json.loads((root / "pool/pool.json").read_text())
@@ -66,8 +68,8 @@ def run(directory, solver_python, batch=128, prepared=None, profile_iterations=3
     return report
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def experiment_parser(description):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--solver-python", required=True)
     parser.add_argument("--batch", type=int, default=128)
@@ -76,10 +78,17 @@ def main():
     parser.add_argument("--rounds", type=int, default=4)
     parser.add_argument("--benchmark-iterations", type=int, default=300)
     parser.add_argument("--trace-iterations", type=int, default=30)
-    args = parser.parse_args()
+    return parser
+
+
+def run_from_args(args, model_exporter):
     report = run(args.output_dir, args.solver_python, args.batch, args.prepared, args.profile_iterations,
-                 args.rounds, args.benchmark_iterations, args.trace_iterations)
+                 args.rounds, args.benchmark_iterations, args.trace_iterations, model_exporter=model_exporter)
     print(json.dumps({key: report[key] for key in ("passed", "wall_speedup_base_over_ilpfusion", "summary", "selected_units")}, indent=2))
+
+
+def main(*, model_exporter=export, description=__doc__):
+    run_from_args(experiment_parser(description).parse_args(), model_exporter)
 
 
 if __name__ == "__main__":

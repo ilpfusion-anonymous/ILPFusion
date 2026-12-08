@@ -99,5 +99,80 @@ class DlrmGraphTest(unittest.TestCase):
                           self.spec["fetches"])
 
 
+@unittest.skipUnless(os.environ.get("ILPFUSION_TF_TESTS") == "1", "set ILPFUSION_TF_TESTS=1 for installed TF")
+class DlrmBatchNormGraphTest(unittest.TestCase):
+    def test_export_preserves_inference_batchnorm_and_matches_reference(self):
+        import numpy as np
+        import tensorflow as tf
+        from tensorflow.core.framework import graph_pb2
+
+        from ilpfusion.candidates.export import export_pool
+        from ilpfusion.examples.export_dlrm_batchnorm import export
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            model = root / "model"
+            spec = export(model, batch=4)
+            pool = export_pool(model / "model.pb", model / "feeds.npz", spec["fetches"], root / "pool")
+            definition = graph_pb2.GraphDef.FromString((model / "model.pb").read_bytes())
+            nodes = {node.name: node for node in definition.node}
+            self.assertEqual(spec["top_mlp"], [53, 128, 64, 1])
+            self.assertEqual(spec["batchnorm"]["layers"], 3)
+            for layer in ("bottom/layer_0", "top/layer_0", "top/layer_1"):
+                with self.subTest(layer=layer):
+                    scale = layer + "/batchnorm/mul"
+                    offset = layer + "/batchnorm/add"
+                    self.assertEqual(nodes[scale].input[0], layer + "/relu")
+                    self.assertEqual(nodes[offset].input[0], scale)
+                    self.assertIn(offset, pool["operators"])
+            upper = tf.make_ndarray(nodes["interaction/upper_indices"].attr["value"].tensor)
+            np.testing.assert_array_equal(upper, [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 14, 15, 16, 17,
+                                                  21, 22, 23, 28, 29, 35])
+
+            self.check_prediction(definition, model)
+
+    def test_original_keeps_scalar_interactions_and_custom_layer_widths(self):
+        import numpy as np
+        import tensorflow as tf
+        from tensorflow.core.framework import graph_pb2
+
+        from ilpfusion.candidates.export import export_pool
+        from ilpfusion.examples.export_dlrm_batchnorm import export_original
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            model = root / "model"
+            spec = export_original(model, batch=4, categorical_features=3, embedding_table_size=7,
+                                   bottom_mlp_units=(16, 8), top_mlp_units=(20, 10, 5, 1))
+            pool = export_pool(model / "model.pb", model / "feeds.npz", spec["fetches"], root / "pool")
+            definition = graph_pb2.GraphDef.FromString((model / "model.pb").read_bytes())
+            nodes = {node.name: node for node in definition.node}
+            self.assertEqual(spec["cardinalities"], [7, 7, 7])
+            self.assertEqual(spec["bottom_mlp"], [13, 16, 8])
+            self.assertEqual(spec["top_mlp"], [18, 20, 10, 5, 1])
+            self.assertEqual(spec["batchnorm"]["layers"], 4)
+            self.assertEqual(nodes["interaction/dots"].input[:], ["interaction/field_means"] * 2)
+            self.assertIn("interaction/field_means", pool["operators"])
+            upper = tf.make_ndarray(nodes["interaction/upper_indices"].attr["value"].tensor)
+            np.testing.assert_array_equal(upper, [0, 1, 2, 3, 5, 6, 7, 10, 11, 15])
+
+            self.check_prediction(definition, model)
+
+    def check_prediction(self, definition, model):
+        import numpy as np
+        import tensorflow as tf
+
+        for node in definition.node:
+            node.ClearField("device")
+        graph = tf.Graph()
+        with graph.as_default():
+            tf.import_graph_def(definition, name="")
+        with np.load(model / "feeds.npz") as feeds, np.load(model / "numpy_reference.npz") as reference:
+            config = tf.compat.v1.ConfigProto(device_count={"GPU": 0})
+            with tf.compat.v1.Session(graph=graph, config=config) as session:
+                observed = session.run("prediction:0", dict(feeds))
+            np.testing.assert_allclose(observed, reference["prediction:0"], atol=1e-5, rtol=0)
+
+
 if __name__ == "__main__":
     unittest.main()
