@@ -153,6 +153,20 @@ class DlrmBatchNormGraphTest(unittest.TestCase):
             self.assertEqual(spec["batchnorm"]["layers"], 4)
             self.assertEqual(nodes["interaction/dots"].input[:], ["interaction/field_means"] * 2)
             self.assertIn("interaction/field_means", pool["operators"])
+            biases = [tf.make_ndarray(node.attr["value"].tensor) for name, node in nodes.items()
+                      if name.endswith("/bias_value")]
+            self.assertEqual(len(biases), 7)  # Two bottom, four top, and one dense projection.
+            self.assertTrue(all(np.any(bias != 0) for bias in biases))
+            for layer in ("bottom/layer_0", "top/layer_0", "top/layer_1", "top/layer_2"):
+                with self.subTest(layer=layer):
+                    prefix = layer + "/batchnorm/"
+                    for parameter in ("gamma", "beta", "moving_mean", "moving_variance"):
+                        self.assertEqual(nodes[prefix + parameter].op, "Const")
+                    unfused_ops = [name for name, node in nodes.items() if name.startswith(prefix) and node.op == "Rsqrt"]
+                    self.assertEqual(len(unfused_ops), 1)
+                    self.assertIn(unfused_ops[0], pool["operators"])
+                    self.assertNotIn(prefix + "scale", nodes)
+                    self.assertNotIn(prefix + "offset", nodes)
             upper = tf.make_ndarray(nodes["interaction/upper_indices"].attr["value"].tensor)
             np.testing.assert_array_equal(upper, [0, 1, 2, 3, 5, 6, 7, 10, 11, 15])
 

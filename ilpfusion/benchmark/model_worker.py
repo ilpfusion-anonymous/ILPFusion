@@ -1,4 +1,4 @@
-"""Whole-model steady-state inference for base compiler and fixed ILP plans.
+"""Whole-model inference for base compiler and ILP plans with optional auto-JIT.
 
 Wall runs have no profiler. Separate --trace runs collect device work under
 Nsight. Inputs are resident GPU buffers; output DtoH and synchronization are
@@ -124,12 +124,14 @@ def main():
     parser.add_argument("--feeds")
     parser.add_argument("--fetch", action="append")
     parser.add_argument("--manifest")
-    parser.add_argument("--mode", choices=("base_compiler", "ilpfusion", "unfused"), required=True)
+    parser.add_argument("--mode", choices=("base_compiler", "ilpfusion", "ilpfusion_post_xla", "unfused"), required=True)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--iterations", type=int, default=200)
     parser.add_argument("--warmup", type=int, default=30)
     parser.add_argument("--trace", action="store_true")
     args = parser.parse_args()
+    if args.mode == "ilpfusion_post_xla" and not args.manifest:
+        parser.error("--mode ilpfusion_post_xla requires --manifest")
     units = ()
     if args.manifest:
         manifest = read_manifest(args.manifest)

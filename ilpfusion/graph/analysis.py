@@ -16,7 +16,7 @@ from .tensors import tensor_name
 from .semantics import DATA_DTYPES, STRUCTURAL, validate_structural
 
 
-ELEMENTWISE = frozenset({"BiasAdd", "Add", "AddV2", "Sub", "Mul", "Relu", "Sigmoid", "Tanh"})
+ELEMENTWISE = frozenset({"BiasAdd", "Add", "AddV2", "Sub", "Mul", "Relu", "Rsqrt", "Sigmoid", "Tanh"})
 COMPUTE = ELEMENTWISE | {"MatMul"} | STRUCTURAL
 SUPPLY = frozenset({"Placeholder", "Const"})
 ALIASES = frozenset({"Identity", "IdentityN"})

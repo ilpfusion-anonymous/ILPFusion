@@ -46,6 +46,7 @@ def _export(directory, batch, seed, embedding_dim, cardinalities, bottom_widths,
     dense_features = 13
     epsilon = np.float32(1e-3)
     rng = np.random.default_rng(seed)
+    bias_rng = np.random.default_rng(np.random.SeedSequence([seed, 1]))
     feeds = {"dense:0": rng.normal(size=(batch, dense_features)).astype(np.float32)}
     graph = tf.Graph()
 
@@ -53,7 +54,9 @@ def _export(directory, batch, seed, embedding_dim, cardinalities, bottom_widths,
         incoming = reference.shape[-1]
         limit = np.sqrt(6 / (incoming + width))
         weights = rng.uniform(-limit, limit, (incoming, width)).astype(np.float32)
-        bias = np.zeros(width, dtype=np.float32)
+        # Keep the inputs and other parameters reproducible across bias initializers.
+        bias = (bias_rng.normal(0, 0.01, width).astype(np.float32) if scalar_interaction
+                else np.zeros(width, dtype=np.float32))
         result = tf.matmul(value, tf.constant(weights, name="weight"), name="matmul")
         result = tf.nn.bias_add(result, tf.constant(bias, name="bias_value"), name="bias")
         return result, reference @ weights + bias
@@ -64,11 +67,17 @@ def _export(directory, batch, seed, embedding_dim, cardinalities, bottom_widths,
         variance = rng.uniform(0.5, 1.5, width).astype(np.float32)
         gamma = rng.uniform(0.8, 1.2, width).astype(np.float32)
         beta = rng.normal(0, 0.05, width).astype(np.float32)
-        scale = gamma / np.sqrt(variance + epsilon)
-        offset = beta - mean * scale
         with tf.name_scope("batchnorm"):
-            scaled = tf.multiply(value, tf.constant(scale, name="scale"), name="mul")
-            value = tf.add(scaled, tf.constant(offset, name="offset"), name="add")
+            if scalar_interaction:
+                # Export TensorFlow's inference BN expression before any parameter folding.
+                value = tf.nn.batch_normalization(
+                    value, tf.constant(mean, name="moving_mean"), tf.constant(variance, name="moving_variance"),
+                    tf.constant(beta, name="beta"), tf.constant(gamma, name="gamma"), epsilon, name="inference")
+            else:
+                scale = gamma / np.sqrt(variance + epsilon)
+                offset = beta - mean * scale
+                scaled = tf.multiply(value, tf.constant(scale, name="scale"), name="mul")
+                value = tf.add(scaled, tf.constant(offset, name="offset"), name="add")
         reference = gamma * ((reference - mean) / np.sqrt(variance + epsilon)) + beta
         return value, reference
 
@@ -137,12 +146,16 @@ def _export(directory, batch, seed, embedding_dim, cardinalities, bottom_widths,
 
     variant = "original" if scalar_interaction else "accurate"
     interaction = "products of per-field means" if scalar_interaction else "pairwise dot products"
+    batchnorm_lowering = ("tf.nn.batch_normalization with separate gamma, beta, moving mean and variance"
+                          if scalar_interaction else "Mul and Add with frozen synthetic statistics after ReLU")
     metadata = {"model": "synthetic_fixed_batch_dlrm_%s_batchnorm" % variant, "batch": batch, "seed": seed,
                 "trained": False, "dense_features": dense_features, "cardinalities": cardinalities,
                 "embedding_dim": embedding_dim, "bottom_mlp": [dense_features, *bottom_widths],
                 "top_mlp": [len(pairs) + bottom_widths[-1], *top_widths], "num_embeddings_per_feature": 1,
                 "interaction": "row-major upper-triangle %s, including self-interactions" % interaction,
                 "batchnorm": {"layers": len(bottom_widths) + len(top_widths) - 2, "epsilon": float(epsilon),
-                              "lowering": "Mul and Add with frozen synthetic statistics after ReLU"},
+                              "lowering": batchnorm_lowering},
                 "dropout": "disabled for inference"}
+    if scalar_interaction:
+        metadata["dense_bias_initializer"] = {"distribution": "normal", "mean": 0, "stddev": 0.01}
     return write_model(directory, graph, feeds, reference, metadata)
