@@ -86,9 +86,10 @@ def write_model(directory, graph, feed_values, reference, metadata):
         node.device = "/device:GPU:0"
     (directory / "model.pb").write_bytes(definition.SerializeToString(deterministic=True))
     np.savez(directory / "feeds.npz", **feed_values)
-    np.savez(directory / "numpy_reference.npz", **{"prediction:0": reference.astype(np.float32)})
+    outputs = reference if isinstance(reference, dict) else {"prediction:0": reference}
+    np.savez(directory / "numpy_reference.npz", **{name: value.astype(np.float32) for name, value in outputs.items()})
     specification = {**metadata,
-                     "graph": "model.pb", "feeds": "feeds.npz", "fetches": ["prediction:0"],
+                     "graph": "model.pb", "feeds": "feeds.npz", "fetches": list(outputs),
                      "feed_specs": {name: {"shape": list(value.shape), "dtype": str(value.dtype)}
                                     for name, value in feed_values.items()},
                      "op_counts": {op: sum(n.op == op for n in definition.node) for op in sorted({n.op for n in definition.node})}}

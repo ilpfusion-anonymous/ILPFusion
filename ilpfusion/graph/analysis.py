@@ -171,7 +171,8 @@ class GraphAnalysis:
         normalized.node.extend(kept)
         tf_graph = self._import(normalized, tf)
         self._graph_bytes = normalized.SerializeToString(deterministic=True)
-        self.normalized_sha256 = graph_digest(normalized)
+        self.graph_versions = normalized.versions.SerializeToString()
+        self.normalized_sha256 = hashlib.sha256(self._graph_bytes).hexdigest()
         # NodeDefs are copies of source. Return a further copy in graph_def().
         self.nodes = {node.name: node for node in normalized.node}
         for node in normalized.node:

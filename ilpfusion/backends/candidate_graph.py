@@ -26,7 +26,7 @@ def build_candidate_graph(analysis, candidate):
             candidate.live_out) != analysis.boundary(candidate.covers).live_out:
         raise ValueError("candidate ABI does not match the source graph")
     graph = graph_pb2.GraphDef()
-    graph.versions.CopyFrom(analysis.graph_def().versions)
+    graph.versions.ParseFromString(analysis.graph_versions)
     input_map = {}
     reserved = set(analysis.nodes)
     host_values = set()

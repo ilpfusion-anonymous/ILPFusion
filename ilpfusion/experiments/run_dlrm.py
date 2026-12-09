@@ -16,7 +16,7 @@ from ilpfusion.benchmark.runtime import configure_tensorflow
 
 
 def run(directory, solver_python, batch=128, prepared=None, profile_iterations=30, rounds=4,
-        benchmark_iterations=300, trace_iterations=30, *, model_exporter=export):
+        benchmark_iterations=300, trace_iterations=30, *, model_exporter=export, embedding_xla_only=False):
     """准备并优化 DLRM，然后对比 base compiler 和 ILPFusion 的推理性能。
 
     参数
@@ -36,6 +36,7 @@ def run(directory, solver_python, batch=128, prepared=None, profile_iterations=3
             推理次数，默认为 30，至少为 3。用于统计 GPU kernel 耗时和数量。
         model_exporter: 接收模型输出目录和 batch 的导出函数。默认为原有小型 DLRM。
             仅在未指定 prepared 时调用。
+        embedding_xla_only: 对比 base compiler 和定向 embedding 融合的 ILPFusion + XLA。
     """
     # Configure growth before candidate tf.function tracing initializes CUDA.
     configure_tensorflow()
@@ -61,18 +62,21 @@ def run(directory, solver_python, batch=128, prepared=None, profile_iterations=3
     pipeline = run_pipeline(root / "pool/pool.json", root / "validation/validation.json", solver_python,
                             root / "plan", ProfileConfig(iterations=profile_iterations), root / "cost_cache.sqlite")
     report = compare(root / "model", root / "plan/bundle/manifest.json", root / "comparison", rounds,
-                     benchmark_iterations, 30, trace_iterations)
+                     benchmark_iterations, 30, trace_iterations, embedding_xla_only=embedding_xla_only)
     report["selected_units"] = [{"kind": record["kind"], "covers": record["covers"]} for record in pool["candidates"]
                                 if record["id"] in pipeline["selected_ids"]]
     write_manifest(root / "experiment.json", report)
     return report
 
 
-def experiment_parser(description):
+def experiment_parser(description, *, batches=None):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--solver-python", required=True)
-    parser.add_argument("--batch", type=int, default=128)
+    if batches is None:
+        parser.add_argument("--batch", type=int, default=128)
+    else:
+        parser.add_argument("--batch", type=int, choices=batches, required=True)
     parser.add_argument("--prepared", help="optional previously generated model/, pool/, validation/")
     parser.add_argument("--profile-iterations", type=int, default=30)
     parser.add_argument("--rounds", type=int, default=4)

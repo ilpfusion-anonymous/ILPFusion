@@ -17,14 +17,15 @@ def export(directory, batch=128, seed=2026):
 def export_original(directory, batch=128, seed=2026, *, categorical_features=ORIGINAL_DEFAULTS["categorical_features"],
                     embedding_table_size=ORIGINAL_DEFAULTS["embedding_table_size"],
                     bottom_mlp_units=ORIGINAL_DEFAULTS["bottom_mlp_units"],
-                    top_mlp_units=ORIGINAL_DEFAULTS["top_mlp_units"]):
+                    top_mlp_units=ORIGINAL_DEFAULTS["top_mlp_units"], parameter_seed_batch=None):
     if any(type(value) is not int or value < 1 for value in (categorical_features, embedding_table_size)):
         raise ValueError("categorical feature count and embedding table size must be positive integers")
     return _export(directory, batch, seed, 16, [embedding_table_size] * categorical_features,
-                   bottom_mlp_units, top_mlp_units, scalar_interaction=True)
+                   bottom_mlp_units, top_mlp_units, scalar_interaction=True, parameter_seed_batch=parameter_seed_batch)
 
 
-def _export(directory, batch, seed, embedding_dim, cardinalities, bottom_widths, top_widths, *, scalar_interaction):
+def _export(directory, batch, seed, embedding_dim, cardinalities, bottom_widths, top_widths, *, scalar_interaction,
+            parameter_seed_batch=None):
     if type(batch) is not int or batch < 1:
         raise ValueError("batch must be a positive fixed integer")
     if not bottom_widths or not top_widths or any(type(width) is not int or width < 1
@@ -47,7 +48,13 @@ def _export(directory, batch, seed, embedding_dim, cardinalities, bottom_widths,
     epsilon = np.float32(1e-3)
     rng = np.random.default_rng(seed)
     bias_rng = np.random.default_rng(np.random.SeedSequence([seed, 1]))
-    feeds = {"dense:0": rng.normal(size=(batch, dense_features)).astype(np.float32)}
+    seed_batch = batch if parameter_seed_batch is None else parameter_seed_batch
+    seeded_dense = rng.normal(size=(seed_batch, dense_features))
+    # The historical checkpoint used the same RNG for weights and batch-128 feeds.
+    # Consume those original draws while using a separate RNG for benchmark feeds.
+    feed_rng = None if parameter_seed_batch is None else np.random.default_rng(np.random.SeedSequence([seed, 2]))
+    dense_values = seeded_dense if feed_rng is None else feed_rng.normal(size=(batch, dense_features))
+    feeds = {"dense:0": dense_values.astype(np.float32)}
     graph = tf.Graph()
 
     def linear(value, reference, width):
@@ -107,7 +114,8 @@ def _export(directory, batch, seed, embedding_dim, cardinalities, bottom_widths,
             fields[0] = tf.reshape(projection, [batch, 1, embedding_dim], name="dense_projection/field")
         for index, cardinality in enumerate(cardinalities):
             name = "ids_%d" % index
-            ids = rng.integers(0, cardinality, (batch, 1), dtype=np.int32)
+            seeded_ids = rng.integers(0, cardinality, (seed_batch, 1), dtype=np.int32)
+            ids = seeded_ids if feed_rng is None else feed_rng.integers(0, cardinality, (batch, 1), dtype=np.int32)
             feeds[name + ":0"] = ids
             indices = tf.compat.v1.placeholder(tf.int32, [batch, 1], name=name)
             with tf.name_scope("embedding_%d" % index):
@@ -158,4 +166,6 @@ def _export(directory, batch, seed, embedding_dim, cardinalities, bottom_widths,
                 "dropout": "disabled for inference"}
     if scalar_interaction:
         metadata["dense_bias_initializer"] = {"distribution": "normal", "mean": 0, "stddev": 0.01}
+    if parameter_seed_batch is not None:
+        metadata["parameter_seed_batch"] = parameter_seed_batch
     return write_model(directory, graph, feeds, reference, metadata)

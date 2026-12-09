@@ -536,6 +536,71 @@ machine. `tests/test_dlrm.py` covers architecture, integer/static metadata,
 duplicate operands, explicit runtime differences and zero-cost view admission;
 the CLI experiment is the complete GPU performance acceptance path.
 
+## Paper benchmark scripts for DLRM, DSIN, and BERT
+
+The six entry points compare `base_compiler` with `ilpfusion_embedding_xla`.
+The base path loads the original GraphDef and runs TensorFlow Grappler and XLA
+auto-JIT. The ILPFusion path measures candidates, solves and materializes a
+batch-specific plan, then enables auto-JIT for the model's selected embedding
+lookup and combine regions. Each pair uses the same input data and checks its
+outputs against an independent NumPy reference.
+
+The DLRM presets use the mean-pooled DLRMOriginal graph with random Dense bias
+and explicit inference BatchNorm, including the frozen parameter set used in the
+batch-128 experiment. DSIN is a synthetic fixed-shape implementation of the
+[IJCAI 2019 architecture](https://www.ijcai.org/Proceedings/2019/0319) with three
+pre-segmented sessions of eight events, two attention heads, a statically
+unrolled bidirectional LSTM, and target-conditioned interest pooling. The two
+batch presets for each model share frozen model parameters. The DSIN preset
+uses synthetic inputs and weights. Its timing depends on this workload's
+dimensions and graph representation.
+
+The BERT presets use the [BERT-Base architecture](https://github.com/google-research/bert)
+with 12 encoder layers, hidden size 768, 12 attention heads, and sequence length
+128. They use the same frozen synthetic weights at batch 1 and batch 16 and
+validate both the last hidden states and the pooled CLS output. The targeted
+XLA region covers the token, segment, and position lookups and their
+embedding sum (`GatherV2 → Pack → Sum`). Each exported BERT GraphDef is
+about 418 MiB. A full benchmark also writes candidate inputs and traces.
+
+From the repository root, copy the package into the existing `tf212-build`
+container. The container needs TensorFlow 2.12.x with CUDA, `nsys` on `PATH`,
+and `/opt/scip-env/bin/python` with `pyscipopt` installed.
+
+```bash
+docker exec tf212-build mkdir -p /tmp/ilpfusion-paper
+docker cp ilpfusion tf212-build:/tmp/ilpfusion-paper/
+
+run_paper_case() {
+  docker exec -w /tmp/ilpfusion-paper tf212-build \
+    bash "ilpfusion/experiments/paper/$1.sh" \
+    --solver-python /opt/scip-env/bin/python \
+    --output-dir "/tmp/$1" \
+    --profile-iterations 5 --rounds 4 \
+    --benchmark-iterations 300 --trace-iterations 10
+}
+
+run_paper_case run_dlrm_b64
+run_paper_case run_dlrm_b1024
+run_paper_case run_dsin_b64
+run_paper_case run_dsin_b1024
+run_paper_case run_bert_b1
+run_paper_case run_bert_b16
+```
+
+In a configured local environment, run the same shell script from the
+repository root with the corresponding options. Use a fresh or empty
+`--output-dir` for each run. Candidate profiling and solving happen before
+steady-state latency measurement.
+
+Each output directory contains `experiment.json` and
+`comparison/comparison.json`. Read `summary.base_compiler.median_wall_us`
+and `summary.ilpfusion_embedding_xla.median_wall_us` for batch latency, or
+`wall_speedup_base_over_embedding_xla` for their ratio. Each run also saves the
+original model graph in `model/`, the ILPFusion plan in `plan/`, the graph
+annotated for targeted XLA in `comparison/embedding_bundle/`, and Nsight reports
+and HLO dumps in `comparison/trace_*/`.
+
 ## License
 
 TensorFlow's [Apache License 2.0](LICENSE), existing third-party licenses, and attribution are retained.
